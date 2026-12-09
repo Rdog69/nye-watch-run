@@ -1,0 +1,49 @@
+name: nye-watch
+on:
+  schedule:
+    - cron: "12,42 * * * *"   # backup restarter only; the loop below does the real checking
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test push (single run)"
+        type: boolean
+        default: false
+      probe_start:
+        description: "TEST ONLY: check this start date (YYYY-MM-DD) instead of NYE (single run)"
+        type: string
+        default: ""
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: nye-watch
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Watch loop
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          PROBE_START: ${{ inputs.probe_start }}
+          SINGLE: ${{ (inputs.test || inputs.probe_start != '') && '1' || '' }}
+          TESTFLAG: ${{ inputs.test && '--test' || '' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "nye-watch"
+          git config user.email "nye-watch@users.noreply.github.com"
+          save() { git add state.json; git diff --cached --quiet || { git commit -qm state; git pull -q --rebase; git push -q; }; }
+          if [ -n "$SINGLE" ]; then python watch.py $TESTFLAG; [ -z "$PROBE_START" ] && save; exit 0; fi
+          end=$((SECONDS + 330*60))
+          while [ $SECONDS -lt $end ]; do
+            python watch.py || echo "check failed, retrying next round"
+            save || true
+            if grep -q '"stopped": true' state.json; then echo "finished"; exit 0; fi
+            sleep 900
+          done
+          gh workflow run watch.yml -R "$GITHUB_REPOSITORY"
